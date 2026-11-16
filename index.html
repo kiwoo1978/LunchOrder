@@ -801,6 +801,18 @@
     const curMonth = new Date().getMonth() + 1;
     const isSummerMonth = (curMonth >= 5 && curMonth <= 9);
 
+    function getTodayDateString() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      const d = String(now.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    // 追蹤當前系統運行的日期，用於偵測午夜 00:00 跨日
+    let currentTrackedDate = getTodayDateString();
+    let isResettingDaily = false;
+
     let state = {
       isAdmin: false,
       selectedDay: 1,
@@ -831,17 +843,9 @@
     function sGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
     function sSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
 
-    function getTodayDateString() {
-      const now = new Date();
-      const y = now.getFullYear();
-      const m = String(now.getMonth() + 1).padStart(2, '0');
-      const d = String(now.getDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
-    }
-
     function syncOrdersToCloud(ordersList) {
-      sSet('moodfood_orders', JSON.stringify(ordersList));
       const todayStr = getTodayDateString();
+      sSet('moodfood_orders', JSON.stringify(ordersList));
       state.lastOrderDate = todayStr;
       sSet('moodfood_last_order_date', todayStr);
 
@@ -853,6 +857,77 @@
           console.error("雲端同步訂單日期失敗:", err);
         });
       }
+    }
+
+    /**************************************************************
+     * 🌟 核心新增：跨日 / 凌晨 00:00 自動清除前日訂單與重置狀態
+     **************************************************************/
+    function performDailyReset(reason) {
+      if (isResettingDaily) return;
+      isResettingDaily = true;
+
+      const todayStr = getTodayDateString();
+      console.log(`[跨日自動重置] 觸發原因: ${reason} | 重置為今日: ${todayStr}`);
+
+      // 1. 清空記憶體中的訂單、購物車與重置當日設定
+      state.orders = [];
+      state.currentCart = {};
+      state.selectedBackupItem = '';
+      state.specialQuotaLimit = 5;
+      state.manualOverride = null;
+      state.isTodayOpen = true;
+      state.lastOrderDate = todayStr;
+      currentTrackedDate = todayStr;
+
+      // 自動將選單切換至今天的星期幾 (週一~週六)
+      const todayDay = new Date().getDay();
+      state.selectedDay = (todayDay >= 1 && todayDay <= 6) ? todayDay : 1;
+      const daySelectEl = document.getElementById('daySelect');
+      if (daySelectEl) daySelectEl.value = state.selectedDay;
+
+      // 2. 更新本地 LocalStorage
+      sSet('moodfood_orders', '[]');
+      sSet('moodfood_last_order_date', todayStr);
+      sSet('moodfood_special_quota', 5);
+      sSet('moodfood_manual_override', '');
+      sSet('moodfood_is_today_open', 'true');
+
+      const quotaInput = document.getElementById('inputSpecialQuota');
+      if (quotaInput) quotaInput.value = 5;
+
+      // 3. 同步覆寫至 Firebase 雲端資料庫
+      if (db) {
+        Promise.all([
+          db.ref('orders').set([]),
+          db.ref('lastOrderDate').set(todayStr),
+          db.ref('settings/specialQuota').set(5),
+          db.ref('settings/manualOverride').set(null),
+          db.ref('settings/isTodayOpen').set(true)
+        ]).then(() => {
+          isResettingDaily = false;
+          updateTodayOpenBtnUI();
+          renderAll();
+          showToast('🌅 跨日自動更新：已清除前日訂單並重設今日名額！');
+        }).catch(err => {
+          console.error("雲端跨日重置寫入失敗:", err);
+          isResettingDaily = false;
+          renderAll();
+        });
+      } else {
+        isResettingDaily = false;
+        updateTodayOpenBtnUI();
+        renderAll();
+        showToast('🌅 跨日自動更新：已清除前日訂單！');
+      }
+    }
+
+    // 檢查訂單陣列中是否含有非今日的舊訂單
+    function hasOutdatedOrders(ordersArr, recordDate) {
+      const todayStr = getTodayDateString();
+      if (recordDate && recordDate !== todayStr) return true;
+      if (!Array.isArray(ordersArr) || ordersArr.length === 0) return false;
+      // 檢查單筆訂單的 orderDate 標籤（若舊版訂單無 orderDate 則依賴 recordDate）
+      return ordersArr.some(o => o && o.orderDate && o.orderDate !== todayStr);
     }
 
     function getDayInfo() {
@@ -872,6 +947,9 @@
 
     window.addEventListener('DOMContentLoaded', () => {
       try {
+        const todayStr = getTodayDateString();
+        currentTrackedDate = todayStr;
+
         const todayDay = new Date().getDay();
         state.selectedDay = (todayDay >= 1 && todayDay <= 6) ? todayDay : 1;
         const daySelectEl = document.getElementById('daySelect');
@@ -909,21 +987,39 @@
           } catch(e) {}
         }
 
-        const localOrders = sGet('moodfood_orders');
-        if (localOrders) {
-          try { state.orders = JSON.parse(localOrders); } catch(e) {}
+        // 🌟 本地載入時立即檢查是否跨日
+        const localDate = sGet('moodfood_last_order_date');
+        const localOrdersRaw = sGet('moodfood_orders');
+        let parsedLocalOrders = [];
+        if (localOrdersRaw) {
+          try { parsedLocalOrders = JSON.parse(localOrdersRaw); } catch(e) {}
         }
 
-        const localTodayOpen = sGet('moodfood_is_today_open');
-        if (localTodayOpen !== null) state.isTodayOpen = JSON.parse(localTodayOpen);
+        if (hasOutdatedOrders(parsedLocalOrders, localDate)) {
+          // 發現本地存有前日資料，立即在本地歸零
+          state.orders = [];
+          state.lastOrderDate = todayStr;
+          state.manualOverride = null;
+          state.specialQuotaLimit = 5;
+          sSet('moodfood_orders', '[]');
+          sSet('moodfood_last_order_date', todayStr);
+          sSet('moodfood_manual_override', '');
+          sSet('moodfood_special_quota', 5);
+        } else {
+          state.orders = parsedLocalOrders;
+          state.lastOrderDate = localDate || todayStr;
+          const localTodayOpen = sGet('moodfood_is_today_open');
+          if (localTodayOpen !== null) state.isTodayOpen = JSON.parse(localTodayOpen);
+          const localOverride = sGet('moodfood_manual_override');
+          if (localOverride) state.manualOverride = localOverride;
+          const localQuota = sGet('moodfood_special_quota');
+          if (localQuota !== null && !isNaN(Number(localQuota))) state.specialQuotaLimit = Number(localQuota);
+        }
 
         const localTime = sGet('moodfood_time_config');
         if (localTime) {
           try { state.timeLimit = JSON.parse(localTime); } catch(e) {}
         }
-
-        const localOverride = sGet('moodfood_manual_override');
-        if (localOverride) state.manualOverride = localOverride;
 
         const localEmergency = sGet('moodfood_emergency');
         if (localEmergency) {
@@ -932,12 +1028,6 @@
 
         const localSeasonMode = sGet('moodfood_season_mode');
         if (localSeasonMode) state.seasonMode = localSeasonMode;
-
-        const localQuota = sGet('moodfood_special_quota');
-        if (localQuota !== null && !isNaN(Number(localQuota))) state.specialQuotaLimit = Number(localQuota);
-
-        const localDate = sGet('moodfood_last_order_date');
-        if (localDate) state.lastOrderDate = localDate;
 
         const savedApiKey = sGet('moodfood_gemini_api_key');
         if (savedApiKey) {
@@ -1008,15 +1098,45 @@
             }
           });
 
+          // 🌟 雲端監聽 lastOrderDate：若發現雲端日期不是今天，立刻執行跨日重置
           db.ref('lastOrderDate').on('value', snapshot => {
             const cloudDate = snapshot.val();
+            const nowToday = getTodayDateString();
             if (cloudDate) {
-              state.lastOrderDate = cloudDate;
-              sSet('moodfood_last_order_date', cloudDate);
+              if (cloudDate !== nowToday) {
+                performDailyReset(`雲端 lastOrderDate (${cloudDate}) 非今日 (${nowToday})`);
+              } else {
+                state.lastOrderDate = cloudDate;
+                sSet('moodfood_last_order_date', cloudDate);
+              }
+            } else {
+              // 若雲端尚未有 lastOrderDate，寫入今日日期
+              db.ref('lastOrderDate').set(nowToday);
             }
           });
 
-          // 🌟 核心修正：即時監聽今日特餐配額雲端更新
+          // 🌟 雲端監聽 orders：若發現載入的訂單帶有舊日期或處於舊的 lastOrderDate，立即攔截並清除
+          db.ref('orders').on('value', snapshot => {
+            const data = snapshot.val();
+            const nowToday = getTodayDateString();
+            if (data) {
+              const loadedOrders = Array.isArray(data) ? data : Object.values(data);
+              if (hasOutdatedOrders(loadedOrders, state.lastOrderDate !== nowToday ? state.lastOrderDate : null)) {
+                performDailyReset('雲端 orders 含有過期日期的舊訂單');
+                return;
+              }
+              state.orders = loadedOrders;
+              sSet('moodfood_orders', JSON.stringify(state.orders));
+            } else {
+              state.orders = [];
+              sSet('moodfood_orders', '[]');
+            }
+            renderAll();
+          }, error => {
+            console.warn("讀取 Firebase 訂單失敗，使用本地備存：", error);
+          });
+
+          // 即時監聽今日特餐配額雲端更新
           db.ref('settings/specialQuota').on('value', snapshot => {
             const cloudQuota = snapshot.val();
             if (cloudQuota !== null && !isNaN(Number(cloudQuota))) {
@@ -1028,7 +1148,7 @@
             }
           });
 
-          // 🌟 即時監聽 Gemini API Key 雲端更新
+          // 即時監聽 Gemini API Key 雲端更新
           db.ref('settings/geminiApiKey').on('value', snapshot => {
             const cloudKey = snapshot.val();
             if (cloudKey) {
@@ -1036,20 +1156,6 @@
               const apiInput = document.getElementById('mainApiKeyInput');
               if (apiInput && !apiInput.value) apiInput.value = cloudKey;
             }
-          });
-
-          db.ref('orders').on('value', snapshot => {
-            const data = snapshot.val();
-            if (data) {
-              state.orders = Array.isArray(data) ? data : Object.values(data);
-              sSet('moodfood_orders', JSON.stringify(state.orders));
-            } else {
-              state.orders = [];
-              sSet('moodfood_orders', '[]');
-            }
-            renderAll();
-          }, error => {
-            console.warn("讀取 Firebase 訂單失敗，使用本地備存：", error);
           });
 
           db.ref('weeklyMenu').on('value', snapshot => {
@@ -1560,7 +1666,7 @@
     }
 
     /**************************************************************
-     * 🌟 特餐配額與備案管理 (完整修正雲端即時同步)
+     * 特餐配額與備案管理
      **************************************************************/
     function getSpecialBentoStats() {
       const currentUserName = (document.getElementById('userNameInput')?.value || '').trim();
@@ -1613,13 +1719,11 @@
       }
     }
 
-    // 🌟 修正：配額調整即時更新本地與 Firebase 雲端
     function changeSpecialQuota(newVal) {
       const val = Math.max(0, Number(newVal));
       state.specialQuotaLimit = val;
       sSet('moodfood_special_quota', val);
 
-      // 強制同步輸入框數值
       const quotaInput = document.getElementById('inputSpecialQuota');
       if (quotaInput) quotaInput.value = val;
 
@@ -1828,6 +1932,18 @@
     }
 
     function checkTimeAndStatus() {
+      // 🌟 1. 午夜 00:00 即時跨日攔截檢查
+      const todayStr = getTodayDateString();
+      if (currentTrackedDate !== todayStr) {
+        performDailyReset(`系統時間跨過午夜 00:00 (${currentTrackedDate} -> ${todayStr})`);
+        return;
+      }
+      // 🌟 2. 檢查是否殘留前日訂單
+      if (hasOutdatedOrders(state.orders, state.lastOrderDate)) {
+        performDailyReset(`定時檢查發現過期訂單 (${state.lastOrderDate})`);
+        return;
+      }
+
       const now = new Date();
       const timeStr = now.toLocaleTimeString('zh-TW', { hour12: false });
       const timeDisplay = document.getElementById('currentTimeDisplay');
@@ -2074,28 +2190,28 @@
       checkTimeAndStatus();
     }
 
-	function saveTimeConfigBtn() {
-	  updateTimeConfig();
+    function saveTimeConfigBtn() {
+      updateTimeConfig();
 
-	  // 儲存新時段時，自動清除手動強制狀態，回歸定時判定
-	  state.manualOverride = null;
-	  sSet('moodfood_manual_override', '');
-	  if (db) {
-		db.ref('settings/manualOverride').set(null);
-	  }
+      // 儲存新時段時，自動清除手動強制狀態，回歸定時判定
+      state.manualOverride = null;
+      sSet('moodfood_manual_override', '');
+      if (db) {
+        db.ref('settings/manualOverride').set(null);
+      }
 
-	  if (db) {
-		db.ref('settings/timeLimit').set(state.timeLimit).then(() => {
-		  showToast('⏰ 訂餐時段設定已儲存，並已解除手動鎖定回歸定時！');
-		}).catch(err => {
-		  console.error("雲端同步時段設定失敗:", err);
-		  showToast('⚠️ 雲端同步失敗，僅儲存於本地');
-		});
-	  } else {
-		showToast('⏰ 訂餐時段設定已儲存生效！');
-	  }
-	  checkTimeAndStatus();
-	}
+      if (db) {
+        db.ref('settings/timeLimit').set(state.timeLimit).then(() => {
+          showToast('⏰ 訂餐時段設定已儲存，並已解除手動鎖定回歸定時！');
+        }).catch(err => {
+          console.error("雲端同步時段設定失敗:", err);
+          showToast('⚠️ 雲端同步失敗，僅儲存於本地');
+        });
+      } else {
+        showToast('⏰ 訂餐時段設定已儲存生效！');
+      }
+      checkTimeAndStatus();
+    }
 
     function toggleManualOverride() {
       const open = isCurrentlyOpen();
@@ -2598,8 +2714,10 @@
         }
       }
 
+      const todayStr = getTodayDateString();
       const newOrder = {
         id: 'ord_' + Date.now(),
+        orderDate: todayStr, // 🌟 寫入當日日期戳記，用於雙重驗證防跨日殘留
         name: userName,
         detailedItems,
         itemsSummary: summaryParts.join('、'),
