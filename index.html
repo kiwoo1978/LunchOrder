@@ -139,7 +139,6 @@
               <div>
                 <div class="flex items-center space-x-1.5">
                   <span class="text-xs font-bold px-2 py-0.5 rounded bg-amber-700 text-white">今日特選飯 $90</span>
-                  <span id="bannerSpecialRemainTag" class="text-xs font-bold px-1.5 py-0.5 rounded bg-red-100 text-red-700">計算名額中</span>
                 </div>
                 <p class="text-lg font-bold text-amber-950 mt-1" id="bannerSpecialName">載入中...</p>
               </div>
@@ -196,7 +195,6 @@
         <section>
           <div class="mood-green text-white px-4 py-2 rounded-t-xl flex justify-between items-center">
             <h2 class="text-lg font-bold tracking-widest">餐盒 <span class="text-xs font-normal opacity-80 ml-2">BENTO BOX</span></h2>
-            <span class="text-xs text-amber-200 font-bold" id="specialBentoStockHint">計算名額中...</span>
           </div>
           <div class="mood-card rounded-b-xl p-4 grid grid-cols-1 md:grid-cols-2 gap-3" id="menuBentoList"></div>
         </section>
@@ -288,34 +286,6 @@
             <p class="text-2xl font-bold text-blue-900" id="statTotalAmount">$0</p>
           </div>
         </div>
-      </div>
-
-      <!-- 特餐名額緊急調整與備案轉單控制台 -->
-      <div class="mood-card rounded-xl p-5 shadow-sm border-2 border-amber-400 bg-amber-50/40 space-y-3">
-        <div class="flex flex-col sm:flex-row justify-between sm:items-center gap-2 border-b border-amber-200 pb-2">
-          <div>
-            <h3 class="font-bold text-amber-950 flex items-center">
-              <i class="fa-solid fa-boxes-packing mr-2 text-amber-700"></i>今日特餐廠商配額調整 ＆ 備案替換工作台
-            </h3>
-            <p class="text-xs text-gray-600">若廠商告知特餐缺料、售完或配額減少（如 5 個改為 2 個），可在此直接調整並替換同仁餐點：</p>
-          </div>
-          <div class="flex items-center space-x-2 shrink-0">
-            <button onclick="setSpecialQuota(0)" class="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer">
-              宣告全數售完 (配額改0)
-            </button>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-3 text-xs pt-1">
-          <span class="font-bold text-gray-700">今日特餐實際供應上限：</span>
-          <input type="number" id="inputSpecialQuota" min="0" max="20" class="w-16 border rounded px-2 py-1 text-center font-bold bg-white text-sm" onchange="changeSpecialQuota(this.value)">
-          <span class="text-gray-500">份 (預設5份，調低後超過順位的同仁會自動標記需轉備案)</span>
-          <button onclick="changeSpecialQuota(document.getElementById('inputSpecialQuota').value)" class="bg-emerald-800 hover:bg-emerald-900 text-white px-3 py-1 rounded font-bold cursor-pointer">
-            更新配額
-          </button>
-        </div>
-
-        <div id="specialOrderRosterBox" class="space-y-2 pt-2"></div>
       </div>
 
       <!-- 結單匯出區 (支援 4 種模式) -->
@@ -836,7 +806,6 @@
         notice: '今日因特殊狀況，常態餐點暫停供應，僅提供特製客製化便當！'
       },
       seasonMode: isSummerMonth ? 'drink' : 'soup',
-      specialQuotaLimit: 5,
       lastOrderDate: ''
     };
 
@@ -873,7 +842,6 @@
       state.orders = [];
       state.currentCart = {};
       state.selectedBackupItem = '';
-      state.specialQuotaLimit = 5;
       state.manualOverride = null;
       state.isTodayOpen = true;
       state.lastOrderDate = todayStr;
@@ -888,7 +856,6 @@
       // 2. 更新本地 LocalStorage
       sSet('moodfood_orders', '[]');
       sSet('moodfood_last_order_date', todayStr);
-      sSet('moodfood_special_quota', 5);
       sSet('moodfood_manual_override', '');
       sSet('moodfood_is_today_open', 'true');
 
@@ -899,8 +866,7 @@
       if (db) {
         Promise.all([
           db.ref('orders').set([]),
-          db.ref('lastOrderDate').set(todayStr),
-          db.ref('settings/specialQuota').set(5),
+          db.ref('lastOrderDate').set(todayStr),,
           db.ref('settings/manualOverride').set(null),
           db.ref('settings/isTodayOpen').set(true)
         ]).then(() => {
@@ -1000,11 +966,9 @@
           state.orders = [];
           state.lastOrderDate = todayStr;
           state.manualOverride = null;
-          state.specialQuotaLimit = 5;
           sSet('moodfood_orders', '[]');
           sSet('moodfood_last_order_date', todayStr);
           sSet('moodfood_manual_override', '');
-          sSet('moodfood_special_quota', 5);
         } else {
           state.orders = parsedLocalOrders;
           state.lastOrderDate = localDate || todayStr;
@@ -1012,8 +976,6 @@
           if (localTodayOpen !== null) state.isTodayOpen = JSON.parse(localTodayOpen);
           const localOverride = sGet('moodfood_manual_override');
           if (localOverride) state.manualOverride = localOverride;
-          const localQuota = sGet('moodfood_special_quota');
-          if (localQuota !== null && !isNaN(Number(localQuota))) state.specialQuotaLimit = Number(localQuota);
         }
 
         const localTime = sGet('moodfood_time_config');
@@ -1071,9 +1033,6 @@
         if (emPrice) emPrice.value = state.emergency.price;
         const emNotice = document.getElementById('emergencyNoticeInput');
         if (emNotice) emNotice.value = state.emergency.notice;
-
-        const quotaInput = document.getElementById('inputSpecialQuota');
-        if (quotaInput) quotaInput.value = state.specialQuotaLimit;
 
         const monthHint = document.getElementById('currentMonthHint');
         if (monthHint) {
@@ -1134,18 +1093,6 @@
             renderAll();
           }, error => {
             console.warn("讀取 Firebase 訂單失敗，使用本地備存：", error);
-          });
-
-          // 即時監聽今日特餐配額雲端更新
-          db.ref('settings/specialQuota').on('value', snapshot => {
-            const cloudQuota = snapshot.val();
-            if (cloudQuota !== null && !isNaN(Number(cloudQuota))) {
-              state.specialQuotaLimit = Number(cloudQuota);
-              sSet('moodfood_special_quota', state.specialQuotaLimit);
-              const quotaInput = document.getElementById('inputSpecialQuota');
-              if (quotaInput) quotaInput.value = state.specialQuotaLimit;
-              renderAll();
-            }
           });
 
           // 即時監聽 Gemini API Key 雲端更新
@@ -1666,27 +1613,8 @@
     }
 
     /**************************************************************
-     * 特餐配額與備案管理
+     * 特餐備案與轉單管理（已移除特餐供應上限設定）
      **************************************************************/
-    function getSpecialBentoStats() {
-      const currentUserName = (document.getElementById('userNameInput')?.value || '').trim();
-      let orderedCount = 0;
-
-      (state.orders || []).forEach(o => {
-        if (o.name !== currentUserName) {
-          (o.detailedItems || []).forEach(it => {
-            if (it.id === 'b1') orderedCount += (it.qty || 0);
-          });
-        }
-      });
-
-      const quota = (state.specialQuotaLimit !== undefined && state.specialQuotaLimit !== null) 
-                    ? Number(state.specialQuotaLimit) 
-                    : 5;
-      const remaining = Math.max(0, quota - orderedCount);
-      return { quota, orderedCount, remaining, isSoldOut: (quota <= 0 || remaining <= 0) };
-    }
-
     function renderBackupSelectOptions() {
       const sel = document.getElementById('specialBackupSelect');
       if (!sel) return;
@@ -1705,7 +1633,7 @@
       const hintEl = document.getElementById('backupDiffHint');
       if (!hintEl) return;
       if (!val) {
-        hintEl.textContent = '⚠️ 請務必選擇替代備案，以便特餐不足時自動轉單！';
+        hintEl.textContent = '⚠️ 請務必選擇替代備案，以便特餐需轉單時直接替換！';
         hintEl.className = 'text-xs font-bold text-red-600';
         return;
       }
@@ -1713,92 +1641,10 @@
       if (target) {
         const diff = target.price - 90;
         hintEl.className = 'text-xs font-bold text-amber-800';
-        if (diff > 0) hintEl.textContent = `💡 若特餐售完改訂「${target.name}」，每份將補差額 +$${diff} 元。`;
-        else if (diff < 0) hintEl.textContent = `💡 若特餐售完改訂「${target.name}」，每份將退還差額 -$${Math.abs(diff)} 元。`;
+        if (diff > 0) hintEl.textContent = `💡 若改訂「${target.name}」，每份將補差額 +$${diff} 元。`;
+        else if (diff < 0) hintEl.textContent = `💡 若改訂「${target.name}」，每份將退還差額 -$${Math.abs(diff)} 元。`;
         else hintEl.textContent = `💡 金額同為 $90，不需補退差額。`;
       }
-    }
-
-    function changeSpecialQuota(newVal) {
-      const val = Math.max(0, Number(newVal));
-      state.specialQuotaLimit = val;
-      sSet('moodfood_special_quota', val);
-
-      const quotaInput = document.getElementById('inputSpecialQuota');
-      if (quotaInput) quotaInput.value = val;
-
-      if (db) {
-        db.ref('settings/specialQuota').set(val).then(() => {
-          showToast(`📢 已同步至雲端！特餐實際供應上限已更新為：${val} 份`);
-        }).catch(err => {
-          console.error(err);
-          showToast('⚠️ 雲端更新配額失敗');
-        });
-      } else {
-        showToast(`📢 已更新特餐供應上限為：${val} 份！`);
-      }
-
-      renderAll();
-    }
-
-    function setSpecialQuota(val) {
-      changeSpecialQuota(val);
-    }
-
-    function renderSpecialRosterBox() {
-      const box = document.getElementById('specialOrderRosterBox');
-      if (!box) return;
-      if (!state.isAdmin) {
-        box.innerHTML = '';
-        return;
-      }
-
-      const specialOrders = (state.orders || []).filter(o => (o.detailedItems || []).some(it => it.id === 'b1'));
-      const quota = (state.specialQuotaLimit !== undefined) ? Number(state.specialQuotaLimit) : 5;
-
-      if (specialOrders.length === 0) {
-        box.innerHTML = `<p class="text-xs text-gray-500 py-1">目前尚無同仁點選「今日特選飯」。</p>`;
-        return;
-      }
-
-      let html = `<div class="bg-white p-2.5 rounded-lg border border-amber-300 space-y-2">`;
-      html += `<div class="flex justify-between items-center text-xs font-bold border-b pb-1 text-amber-950">
-        <span>今日特選已訂購順位名單（目前配額：${quota} 份 / 已訂：${specialOrders.length} 份）</span>
-        <span>${specialOrders.length > quota ? `<span class="text-red-600">超額 ${specialOrders.length - quota} 人需處理</span>` : `<span class="text-emerald-700">名額正常</span>`}</span>
-      </div>`;
-
-      specialOrders.forEach((o, index) => {
-        const rank = index + 1;
-        const isExceeded = rank > quota;
-        const backupName = o.backupItem ? o.backupItem.name : '尚未指定備案(預設雞腿飯)';
-        const backupPrice = o.backupItem ? o.backupItem.price : 110;
-        const diffVal = backupPrice - 90;
-
-        html += `
-          <div class="flex flex-wrap justify-between items-center p-2 rounded text-xs ${isExceeded ? 'bg-red-50 border border-red-200' : 'bg-gray-50 border border-gray-200'}">
-            <div class="space-y-0.5">
-              <span class="font-bold text-gray-800">#${rank} ${escapeHtml(o.name)}</span>
-              <span class="text-gray-400 text-[11px] ml-1">(${o.time})</span>
-              ${isExceeded 
-                ? `<span class="bg-red-600 text-white font-bold px-1.5 py-0.5 rounded ml-1 text-[10px]">⚠️ 超額需轉備案</span>` 
-                : `<span class="bg-emerald-600 text-white font-bold px-1.5 py-0.5 rounded ml-1 text-[10px]">保留特餐中</span>`}
-              <div class="text-gray-600 text-[11px]">
-                指定備案：<b>${backupName}</b> ($${backupPrice}) ➡️ ${diffVal >= 0 ? `需補+$${diffVal}` : `需退-$${Math.abs(diffVal)}`}
-              </div>
-            </div>
-
-            <div class="flex items-center space-x-1.5 mt-1 sm:mt-0">
-              <button onclick="convertOrderToBackup('${escapeHtml(o.name)}')" 
-                class="px-2.5 py-1 rounded font-bold transition text-xs ${isExceeded ? 'bg-amber-600 hover:bg-amber-700 text-white shadow' : 'bg-gray-200 hover:bg-gray-300 text-gray-700'} cursor-pointer">
-                <i class="fa-solid fa-arrows-rotate mr-1"></i>轉為備案餐點
-              </button>
-            </div>
-          </div>
-        `;
-      });
-
-      html += `</div>`;
-      box.innerHTML = html;
     }
 
     function convertOrderToBackup(userName) {
@@ -2033,9 +1879,7 @@
 
       const hint = document.getElementById('adminCurrentStatusHint');
       if (hint) {
-        const stats = getSpecialBentoStats();
         let txt = `今日：${isClosedDay ? '公休' : state.isTodayOpen ? '開放' : '暫停'} ｜ 狀態：${open ? '開放中' : '已鎖定'}`;
-        txt += ` ｜ 特選飯已訂：${stats.quota - stats.remaining}/${stats.quota} 份`;
         hint.textContent = txt;
       }
     }
@@ -2236,14 +2080,12 @@
       renderPublicOrders();
       renderAdminDashboard();
       renderWeeklyEditForm();
-      renderSpecialRosterBox();
       renderFixedMenuEditor();
       checkTimeAndStatus();
     }
 
     function renderHeaderAndBanner() {
       const dayInfo = getDayInfo();
-      const stats = getSpecialBentoStats();
       const isClosedDay = !!dayInfo.isClosed;
 
       const headerInfo = document.getElementById('headerDateInfo');
@@ -2262,16 +2104,10 @@
       const bannerSoup = document.getElementById('bannerSoupName');
       if (bannerSoup) bannerSoup.textContent = isClosedDay ? '店家公休' : dayInfo.soup;
 
-      const tagRemain = document.getElementById('bannerSpecialRemainTag');
       const btnAddSpecial = document.getElementById('btnQuickAddSpecial');
       const btnAddSoup = document.getElementById('btnQuickAddSoup');
-      const hintBento = document.getElementById('specialBentoStockHint');
 
       if (isClosedDay) {
-        if (tagRemain) {
-          tagRemain.textContent = '本日公休';
-          tagRemain.className = 'text-xs font-bold px-1.5 py-0.5 rounded bg-red-600 text-white';
-        }
         if (btnAddSpecial) {
           btnAddSpecial.disabled = true;
           btnAddSpecial.className = 'bg-gray-400 cursor-not-allowed text-white text-sm px-3 py-1.5 rounded-lg';
@@ -2280,26 +2116,7 @@
           btnAddSoup.disabled = true;
           btnAddSoup.className = 'bg-gray-400 cursor-not-allowed text-white text-sm px-3 py-1.5 rounded-lg';
         }
-        if (hintBento) hintBento.innerHTML = `<span class="text-red-300 font-bold">⚠️ 今日店家公休，暫停供應</span>`;
-      } else if (stats.isSoldOut) {
-        if (tagRemain) {
-          tagRemain.textContent = '今日特餐已售完';
-          tagRemain.className = 'text-xs font-bold px-1.5 py-0.5 rounded bg-red-600 text-white';
-        }
-        if (btnAddSpecial) {
-          btnAddSpecial.disabled = true;
-          btnAddSpecial.className = 'bg-gray-400 cursor-not-allowed text-white text-sm px-3 py-1.5 rounded-lg';
-        }
-        if (btnAddSoup) {
-          btnAddSoup.disabled = false;
-          btnAddSoup.className = 'mood-green hover:bg-emerald-800 text-white text-sm px-3 py-1.5 rounded-lg shadow-sm transition order-btn cursor-pointer';
-        }
-        if (hintBento) hintBento.innerHTML = `<span class="text-red-300 font-bold">⚠️ 今日特選飯已額滿售完 (配額 ${stats.quota} 份)</span>`;
       } else {
-        if (tagRemain) {
-          tagRemain.textContent = `剩餘 ${stats.remaining} 份`;
-          tagRemain.className = 'text-xs font-bold px-1.5 py-0.5 rounded bg-amber-200 text-amber-900';
-        }
         if (btnAddSpecial) {
           btnAddSpecial.disabled = false;
           btnAddSpecial.className = 'bg-amber-700 hover:bg-amber-800 text-white text-sm px-3 py-1.5 rounded-lg shadow-sm transition order-btn cursor-pointer';
@@ -2308,7 +2125,6 @@
           btnAddSoup.disabled = false;
           btnAddSoup.className = 'mood-green hover:bg-emerald-800 text-white text-sm px-3 py-1.5 rounded-lg shadow-sm transition order-btn cursor-pointer';
         }
-        if (hintBento) hintBento.innerHTML = `配額 ${stats.quota} 份 (尚餘 <b class="text-white">${stats.remaining}</b> 份)`;
       }
 
       const soupContainer = document.getElementById('bannerSoupContainer');
@@ -2368,21 +2184,15 @@
       const qty = state.currentCart[item.id] || 0;
       const displayName = getDisplayItemName(item);
       const isSpecial = item.id === 'b1';
-      const stats = getSpecialBentoStats();
       const dayInfo = getDayInfo();
       const isClosedDay = !!dayInfo.isClosed;
-      const isSoldOut = (isSpecial && stats.isSoldOut) || isClosedDay;
 
       let tagHtml = '';
       if (item.tag) {
         tagHtml = `<span class="${item.tagType || 'bg-gray-700'} text-white text-[11px] font-bold px-2 py-0.5 rounded-full mr-1.5">${item.tag}</span>`;
       }
-      if (isSpecial) {
-        tagHtml = isClosedDay
-          ? `<span class="bg-red-600 text-white text-[11px] font-bold px-2 py-0.5 rounded-full mr-1.5">公休</span>`
-          : stats.isSoldOut 
-            ? `<span class="bg-red-600 text-white text-[11px] font-bold px-2 py-0.5 rounded-full mr-1.5">已售完</span>`
-            : `<span class="bg-amber-700 text-white text-[11px] font-bold px-2 py-0.5 rounded-full mr-1.5">剩 ${stats.remaining} 份</span>`;
+      if (isSpecial && isClosedDay) {
+        tagHtml = `<span class="bg-red-600 text-white text-[11px] font-bold px-2 py-0.5 rounded-full mr-1.5">公休</span>`;
       }
 
       const noteHtml = item.note ? `<p class="text-[11px] text-gray-400 mt-0.5">${item.note}</p>` : '';
@@ -2392,7 +2202,7 @@
           <div class="pr-2">
             <div class="flex items-center flex-wrap">
               ${tagHtml}
-              <span class="font-bold text-gray-800 ${isSoldOut && qty === 0 ? 'line-through text-gray-400' : ''}">${displayName}</span>
+              <span class="font-bold text-gray-800 ${isClosedDay && qty === 0 ? 'line-through text-gray-400' : ''}">${displayName}</span>
             </div>
             ${noteHtml}
             <p class="text-emerald-800 font-bold mt-1">$${item.price}</p>
@@ -2405,8 +2215,8 @@
             </button>
             <span class="w-6 text-center font-bold text-base ${qty > 0 ? 'text-emerald-800' : 'text-gray-400'}">${qty}</span>
             <button onclick="updateCartQty('${item.id}', 1)" 
-              class="w-8 h-8 rounded-full ${isSoldOut ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'mood-green text-white hover:bg-emerald-800 cursor-pointer'} flex items-center justify-center font-bold"
-              ${isSoldOut ? `disabled title="${isClosedDay ? '本日公休' : '今日特選飯已額滿售完'}"` : ''}>
+              class="w-8 h-8 rounded-full ${isClosedDay ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'mood-green text-white hover:bg-emerald-800 cursor-pointer'} flex items-center justify-center font-bold"
+              ${isClosedDay ? `disabled title="本日公休"` : ''}>
               <i class="fa-solid fa-plus text-xs"></i>
             </button>
           </div>
@@ -2589,15 +2399,6 @@
         return;
       }
 
-      if (itemId === 'b1' && delta > 0) {
-        const stats = getSpecialBentoStats();
-        const currentInCart = state.currentCart['b1'] || 0;
-        if (stats.isSoldOut || (currentInCart + delta > stats.remaining)) {
-          alert(`⚠️ 今日特選飯目前配額已滿或已宣告售完 (供應上限: ${stats.quota} 份)！\n請選擇其他美味便當，感謝配合！`);
-          return;
-        }
-      }
-
       const current = state.currentCart[itemId] || 0;
       const next = Math.max(0, current + delta);
       if (next === 0) delete state.currentCart[itemId];
@@ -2642,14 +2443,6 @@
 
       const specialQtyInCart = state.currentCart['b1'] || 0;
       if (specialQtyInCart > 0) {
-        const stats = getSpecialBentoStats();
-        if (stats.isSoldOut || specialQtyInCart > stats.remaining) {
-          alert(`⚠️ 抱歉！今日特選飯目前已額滿售完 (配額 ${stats.quota} 份)！\n請更換其他餐點再重新送出。`);
-          delete state.currentCart['b1'];
-          renderAll();
-          return;
-        }
-
         if (!state.selectedBackupItem) {
           alert('⚠️ 您有點選「今日特選飯」，請先在下方「特選備用選項」選擇替代餐點！\n避免店家特餐售完時無法為您及時轉單。');
           const backupSelect = document.getElementById('specialBackupSelect');
@@ -2870,6 +2663,11 @@
                 </div>
 
                 <div class="flex items-center space-x-2 shrink-0">
+                  ${(o.detailedItems || []).some(it => it.id === 'b1') ? `
+                    <button onclick="convertOrderToBackup('${escapeHtml(o.name)}')" class="px-2.5 py-1 rounded font-bold transition text-xs bg-amber-600 hover:bg-amber-700 text-white shadow cursor-pointer" title="將特餐轉為備案餐點">
+                      <i class="fa-solid fa-arrows-rotate mr-1"></i>轉為備案餐點
+                    </button>
+                  ` : ''}
                   <div class="text-right">
                     <span class="font-bold text-base ${o.paid ? 'text-emerald-800' : 'text-red-600'}">$${o.total}</span>
                   </div>
@@ -2993,9 +2791,7 @@
     function clearAllOrders() {
       if (!confirm('確定要清空今日所有的訂單紀錄嗎？')) return;
       state.orders = [];
-      state.specialQuotaLimit = 5;
-      sSet('moodfood_special_quota', 5);
-      if (db) db.ref('settings/specialQuota').set(5);
+      if (db)
       syncOrdersToCloud(state.orders);
       renderAll();
       showToast('已清空今日所有訂單');
